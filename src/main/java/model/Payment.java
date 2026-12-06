@@ -1,4 +1,4 @@
-package com.riskgate.model;
+package model;
 
 public class Payment {
 }
