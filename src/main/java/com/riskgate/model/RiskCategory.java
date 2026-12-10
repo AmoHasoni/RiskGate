@@ -1,4 +1,5 @@
 package com.riskgate.model;
 
-public class RiskCategory {
+public enum RiskCategory {
+    LOW, MEDIUM, HIGH
 }

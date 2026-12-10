@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head th:replace="~{fragments/layout :: head('Not found')}"></head>
+<body class="bg-body-tertiary">
+
+<header th:replace="~{fragments/layout :: navbar}"></header>
+
+<main class="container text-center py-5">
+    <i class="bi bi-search display-4 text-body-secondary"></i>
+    <h1 class="h3 mt-3">Page not found</h1>
+    <p class="text-body-secondary" th:text="${path}">/path</p>
+    <a class="btn btn-primary" th:href="@{/payments}">Go to payments</a>
+</main>
+
+<footer th:replace="~{fragments/layout :: footer}"></footer>
+</body>
+</html>

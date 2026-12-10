@@ -1,4 +1,5 @@
 package com.riskgate.model;
 
-public class RiskFactor {
+/** One reason that contributed to a payment's risk score. */
+public record RiskFactor(String description, int points) {
 }

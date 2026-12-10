@@ -1,5 +1,6 @@
 package com.riskgate.service;
 
+import com.riskgate.form.PaymentForm;
 import com.riskgate.model.Merchant;
 import com.riskgate.model.Payment;
 import com.riskgate.model.PaymentStatus;
@@ -8,15 +9,20 @@ import com.riskgate.model.RiskFactor;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
+import java.time.Instant;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Shared business logic for both the web UI and the REST API.
- * In-memory sample data for now; will be replaced by a Spring Data repository.
+ * In-memory storage for now; the map will be replaced by a Spring Data repository.
  */
 @Service
 public class PaymentService {
@@ -30,33 +36,29 @@ public class PaymentService {
             4L, new Merchant(4L, "BookCorner", "Retail", RiskCategory.LOW)
     );
 
-    private final List<Payment> payments = new ArrayList<>();
+    // Thread-safe: several HTTP requests can hit the service at the same time
+    private final Map<Long, Payment> payments = new ConcurrentHashMap<>();
+    private final AtomicLong nextId = new AtomicLong(1);
 
     public PaymentService(RiskEngine riskEngine) {
         this.riskEngine = riskEngine;
-        add(new Payment(1L, 4L, new BigDecimal("249.00"), "SEK", "tok_a1b2c3", "4242", "SE"));
-        add(new Payment(2L, 3L, new BigDecimal("8900.00"), "SEK", "tok_d4e5f6", "1881", "NO"));
-        add(new Payment(3L, 1L, new BigDecimal("15000.00"), "SEK", "tok_g7h8i9", "0005", "SE"));
-        add(new Payment(4L, 2L, new BigDecimal("25000.00"), "EUR", "tok_j1k2l3", "9424", "US"));
-        add(new Payment(5L, 1L, new BigDecimal("500.00"), "SEK", "tok_m4n5o6", "3220", "SE"));
+        seed(4L, "249.00", "SEK", "4242", "SE");
+        seed(3L, "8900.00", "SEK", "1881", "NO");
+        seed(1L, "15000.00", "SEK", "0005", "SE");
+        seed(2L, "25000.00", "EUR", "9424", "US");
+        seed(1L, "500.00", "SEK", "3220", "SE");
     }
 
-    private void add(Payment payment) {
-        Merchant merchant = merchants.get(payment.getMerchantId());
-        int score = riskEngine.score(payment, merchant);
-        payment.setRiskScore(score);
-        payment.setStatus(riskEngine.decide(score));
-        payments.add(payment);
-    }
+    // ---------- Queries ----------
 
     public List<Payment> findAll() {
-        return List.copyOf(payments);
+        return payments.values().stream()
+                .sorted(Comparator.comparing(Payment::getId))
+                .toList();
     }
 
     public Optional<Payment> findById(Long id) {
-        return payments.stream()
-                .filter(p -> p.getId().equals(id))
-                .findFirst();
+        return Optional.ofNullable(payments.get(id));
     }
 
     public Optional<Merchant> findMerchant(Long id) {
@@ -67,13 +69,17 @@ public class PaymentService {
         return merchants;
     }
 
-    /*
-     Number of payments per status, e.g. {"APPROVED": 2, "REVIEW": 2, ...}.
-     */
+    public List<Merchant> merchantOptions() {
+        return merchants.values().stream()
+                .sorted(Comparator.comparing(Merchant::getId))
+                .toList();
+    }
+
+    /** Number of payments per status, e.g. {"APPROVED": 3, "REVIEW": 1, ...}. */
     public Map<String, Long> statusSummary() {
         Map<String, Long> summary = new LinkedHashMap<>();
         for (PaymentStatus status : PaymentStatus.values()) {
-            long count = payments.stream()
+            long count = payments.values().stream()
                     .filter(p -> p.getStatus() == status)
                     .count();
             summary.put(status.name(), count);
@@ -82,7 +88,68 @@ public class PaymentService {
     }
 
     public List<RiskFactor> riskFactorsFor(Payment payment) {
+        return riskEngine.explain(payment, merchants.get(payment.getMerchantId()));
+    }
+
+    // ---------- Commands ----------
+
+    public Payment create(PaymentForm form) {
+        Payment payment = new Payment();
+        payment.setId(nextId.getAndIncrement());
+        payment.setCardToken(generateToken());
+        payment.setCreatedAt(Instant.now());
+        applyForm(payment, form);
+        assess(payment);
+        payments.put(payment.getId(), payment);
+        return payment;
+    }
+
+    /** Updates an existing payment (same id) and re-runs the risk assessment. */
+    public Payment update(Long id, PaymentForm form) {
+        Payment payment = findById(id)
+                .orElseThrow(() -> new NoSuchElementException("Payment " + id + " not found"));
+        if (!isEditable(payment)) {
+            throw new IllegalStateException("Payment " + id + " is " + payment.getStatus() + " and cannot be edited");
+        }
+        applyForm(payment, form);
+        assess(payment);
+        return payment;
+    }
+
+    /** Business rule: only payments awaiting a decision may be changed. */
+    public boolean isEditable(Payment payment) {
+        return payment.getStatus() == PaymentStatus.REVIEW
+                || payment.getStatus() == PaymentStatus.PENDING;
+    }
+
+    // ---------- Helpers ----------
+
+    private void applyForm(Payment payment, PaymentForm form) {
+        payment.setMerchantId(form.getMerchantId());
+        payment.setAmount(form.getAmount());
+        payment.setCurrency(form.getCurrency().toUpperCase());
+        payment.setCardLast4(form.getCardLast4());
+        payment.setCustomerCountry(form.getCustomerCountry().toUpperCase());
+    }
+
+    private void assess(Payment payment) {
         Merchant merchant = merchants.get(payment.getMerchantId());
-        return riskEngine.explain(payment, merchant);
+        int score = riskEngine.score(payment, merchant);
+        payment.setRiskScore(score);
+        payment.setStatus(riskEngine.decide(score));
+    }
+
+    private String generateToken() {
+        return "tok_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private void seed(long merchantId, String amount, String currency, String last4, String country) {
+        PaymentForm form = new PaymentForm();
+        form.setMerchantId(merchantId);
+        form.setAmount(new BigDecimal(amount));
+        form.setCurrency(currency);
+        form.setCardLast4(last4);
+        form.setCustomerCountry(country);
+        create(form);
     }
 }

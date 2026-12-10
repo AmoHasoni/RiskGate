@@ -1,4 +1,5 @@
 package com.riskgate.model;
 
-public class PaymentStatus {
+public enum PaymentStatus {
+    PENDING, APPROVED, REVIEW, DECLINED, REFUNDED
 }
